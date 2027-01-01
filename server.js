@@ -6,7 +6,7 @@ import GtfsRealtimeBindings from 'gtfs-realtime-bindings';
 const app=express();
 const PORT=process.env.PORT||3000;
 const STATIC='https://romamobilita.it/sites/default/files/rome_static_gtfs.zip';
-const LIVE='https://romamobilita.it/sites/default/files/rome_rtgtfs_vehicle_positions_feed.pb';
+const LIVE='https://dati.comune.roma.it/catalog/dataset/a7dadb4a-66ae-4eff-8ded-a102064702ba/resource/d2b123d6-8d2d-4dee-9792-f535df3dc166/download/rome_vehicle_positions.pb';
 const TRIPS='https://romamobilita.it/sites/default/files/rome_rtgtfs_trip_updates_feed.pb';
 let staticData={stops:[],routes:{},tripRoutes:{},loadedAt:null,error:null};
 let vehiclesCache={data:[],fetchedAt:0,feedTimestamp:null,error:null};
