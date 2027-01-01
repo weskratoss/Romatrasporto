@@ -59,7 +59,7 @@ async function loadUpdates(){
  updatesCache={byStop,fetchedAt:Date.now(),error:null};
  }catch(e){updatesCache.error=e.message;}finally{updatesPending=null;}})();return updatesPending;
 }
-app.use(express.static('public'));
+app.use(express.static('.'));
 app.get('/api/vehicles',async(req,res)=>{if(Date.now()-vehiclesCache.fetchedAt>45000)await loadVehicles();res.json({vehicles:vehiclesCache.data,updatedAt:vehiclesCache.fetchedAt||null,feedTimestamp:vehiclesCache.feedTimestamp,error:vehiclesCache.error,staticError:staticData.error});});
 app.get('/api/stops',async(req,res)=>{if(!staticData.loadedAt)await loadStatic();res.json({stops:staticData.stops,routes:staticData.routes,updatedAt:staticData.loadedAt,error:staticData.error});});
 app.get('/api/arrivals/:stopId',async(req,res)=>{if(Date.now()-updatesCache.fetchedAt>45000)await loadUpdates();res.json({arrivals:(updatesCache.byStop[req.params.stopId]||[]).filter(x=>x.when>Date.now()/1000-60).slice(0,15),updatedAt:updatesCache.fetchedAt,error:updatesCache.error});});
