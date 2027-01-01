@@ -1,67 +1,30 @@
 import express from 'express';
-import AdmZip from 'adm-zip';
-import {parse} from 'csv-parse/sync';
-import GtfsRealtimeBindings from 'gtfs-realtime-bindings';
-
-const app=express();
-const PORT=process.env.PORT||3000;
-const STATIC='https://romamobilita.it/sites/default/files/rome_static_gtfs.zip';
-const LIVE='https://dati.comune.roma.it/catalog/dataset/a7dadb4a-66ae-4eff-8ded-a102064702ba/resource/d2b123d6-8d2d-4dee-9792-f535df3dc166/download/rome_vehicle_positions.pb';
-const TRIPS='https://romamobilita.it/sites/default/files/rome_rtgtfs_trip_updates_feed.pb';
-let staticData={stops:[],routes:{},tripRoutes:{},loadedAt:null,error:null};
-let vehiclesCache={data:[],fetchedAt:0,feedTimestamp:null,error:null};
-let updatesCache={byStop:{},fetchedAt:0,error:null};
-let staticPending=null, livePending=null, updatesPending=null;
-const getBuf=async(url)=>{
- const response=await fetch(url,{signal:AbortSignal.timeout(25000),headers:{'User-Agent':'RomaBusRadar/1.0 (+GTFS public data)','Accept':'application/octet-stream,*/*'}});
- if(!response.ok)throw Error('Sorgente HTTP '+response.status);
- return Buffer.from(await response.arrayBuffer());
-};
-function rows(zip,name){const file=zip.getEntry(name);return file?parse(zip.readAsText(file),{columns:true,skip_empty_lines:true,bom:true,relax_quotes:true}):[];}
-async function loadStatic(){
- if(staticPending)return staticPending;
- staticPending=(async()=>{try{
- const zip=new AdmZip(await getBuf(STATIC));
- const routes=Object.fromEntries(rows(zip,'routes.txt').map(r=>[r.route_id,{shortName:r.route_short_name||r.route_long_name||r.route_id,longName:r.route_long_name||''}]));
- const tripRoutes=Object.fromEntries(rows(zip,'trips.txt').map(t=>[t.trip_id,t.route_id]));
- const stops=rows(zip,'stops.txt').map(s=>({id:s.stop_id,name:s.stop_name,lat:Number(s.stop_lat),lon:Number(s.stop_lon),code:s.stop_code||''})).filter(s=>Number.isFinite(s.lat)&&Number.isFinite(s.lon));
- staticData={stops,routes,tripRoutes,loadedAt:Date.now(),error:null};
- }catch(e){staticData.error=e.message;}finally{staticPending=null;}})();
- return staticPending;
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import Gtfs from 'gtfs-realtime-bindings';
+const root=path.dirname(fileURLToPath(import.meta.url));
+const app=express();const pb=Gtfs.transit_realtime.FeedMessage;
+const files={vehicles:'rome_rtgtfs_vehicle_positions_feed.pb',updates:'rome_rtgtfs_trip_updates_feed.pb'};
+const sources={vehicles:'https://romamobilita.it/sites/default/files/rome_rtgtfs_vehicle_positions_feed.pb',updates:'https://romamobilita.it/sites/default/files/rome_rtgtfs_trip_updates_feed.pb'};
+const cache={};const mode=(process.env.DATA_MODE||'test').toLowerCase();
+// GTFS-RT is a protobuf stream. If a TEST download ends halfway through its final entity,
+// keep only complete top-level fields and decode those, reporting partial=true.
+function readVarint(buf,offset){let n=0,shift=0,i=offset;while(i<buf.length&&shift<=49){const c=buf[i++];n+=(c&127)*2**shift;if(!(c&128))return [n,i];shift+=7;}throw Error('Truncated varint');}
+function completePrefix(buf){let i=0,last=0;while(i<buf.length){try{const [tag,a]=readVarint(buf,i);i=a;const wire=tag&7;if(wire===2){const [len,b]=readVarint(buf,i);i=b+len;}else if(wire===0){[,i]=readVarint(buf,i);}else if(wire===1)i+=8;else if(wire===5)i+=4;else throw Error('Unsupported wire');if(i>buf.length)break;last=i;}catch{break;}}return {buffer:buf.subarray(0,last),partial:last!==buf.length};}
+async function getFeed(kind){const now=Date.now();if(cache[kind]&&now-cache[kind].at<45000)return cache[kind].value;
+ let raw,origin='test';let warning=null;
+ if(mode==='live'){try{const r=await fetch(sources[kind],{signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('HTTP '+r.status);raw=Buffer.from(await r.arrayBuffer());origin='live';}catch(e){warning='Feed LIVE non disponibile: '+e.message+'; uso dati TEST';}}
+ if(!raw)raw=fs.readFileSync(path.join(root,'data',files[kind]));
+ const clean=completePrefix(raw);const decoded=pb.decode(clean.buffer);
+ if(!decoded.header)throw Error('GTFS-RT header mancante');
+ const value={decoded,origin,partial:clean.partial,warning,feedTimestamp:decoded.header.timestamp?Number(decoded.header.timestamp.toString()):null};cache[kind]={at:now,value};return value;
 }
-async function loadVehicles(){
- if(livePending)return livePending;
- livePending=(async()=>{try{
- const msg=GtfsRealtimeBindings.transit_realtime.FeedMessage.decode(await getBuf(LIVE));
- const data=(msg.entity||[]).filter(e=>e.vehicle?.position).map(e=>{
- const v=e.vehicle,p=v.position,t=v.trip||{};
- const lat=Number(p.latitude),lon=Number(p.longitude);
- if(!Number.isFinite(lat)||!Number.isFinite(lon))return null;
- const routeId=t.routeId||staticData.tripRoutes[t.tripId]||'';
- return {id:v.vehicle?.id||e.id,lat,lon,bearing:p.bearing??null,routeId,line:staticData.routes[routeId]?.shortName||routeId||'?',tripId:t.tripId||'',timestamp:v.timestamp?Number(v.timestamp.toString()):null};
- }).filter(Boolean);
- vehiclesCache={data,fetchedAt:Date.now(),feedTimestamp:msg.header?.timestamp?Number(msg.header.timestamp.toString()):null,error:null};
- }catch(e){vehiclesCache.error=e.message;}finally{livePending=null;}})();return livePending;
-}
-async function loadUpdates(){
- if(updatesPending)return updatesPending;
- updatesPending=(async()=>{try{
- const msg=GtfsRealtimeBindings.transit_realtime.FeedMessage.decode(await getBuf(TRIPS));
- const byStop={};
- for(const e of msg.entity||[]){const t=e.tripUpdate;if(!t)continue;
- const routeId=t.trip?.routeId||staticData.tripRoutes[t.trip?.tripId]||'';
- for(const u of t.stopTimeUpdate||[]){const stopId=u.stopId;if(!stopId)continue;
- const tm=u.arrival?.time||u.departure?.time;if(!tm)continue;
- const when=Number(tm.toString());if(!Number.isFinite(when))continue;
- (byStop[stopId]??=[]).push({line:staticData.routes[routeId]?.shortName||routeId||'?',when});
- }}
- for(const k of Object.keys(byStop))byStop[k].sort((a,b)=>a.when-b.when);
- updatesCache={byStop,fetchedAt:Date.now(),error:null};
- }catch(e){updatesCache.error=e.message;}finally{updatesPending=null;}})();return updatesPending;
-}
-app.use(express.static('.'));
-app.get('/api/vehicles',async(req,res)=>{if(Date.now()-vehiclesCache.fetchedAt>45000)await loadVehicles();res.json({vehicles:vehiclesCache.data,updatedAt:vehiclesCache.fetchedAt||null,feedTimestamp:vehiclesCache.feedTimestamp,error:vehiclesCache.error,staticError:staticData.error});});
-app.get('/api/stops',async(req,res)=>{if(!staticData.loadedAt)await loadStatic();res.json({stops:staticData.stops,routes:staticData.routes,updatedAt:staticData.loadedAt,error:staticData.error});});
-app.get('/api/arrivals/:stopId',async(req,res)=>{if(Date.now()-updatesCache.fetchedAt>45000)await loadUpdates();res.json({arrivals:(updatesCache.byStop[req.params.stopId]||[]).filter(x=>x.when>Date.now()/1000-60).slice(0,15),updatedAt:updatesCache.fetchedAt,error:updatesCache.error});});
-app.get('/api/status',(req,res)=>res.json({staticLoaded:!!staticData.loadedAt,staticError:staticData.error,vehiclesUpdatedAt:vehiclesCache.fetchedAt,vehiclesError:vehiclesCache.error}));
-app.listen(PORT,()=>{console.log('Roma Bus Radar listening on '+PORT);loadStatic();});
+function vehicleList(feed){return feed.decoded.entity.filter(e=>e.vehicle?.position).map(e=>{const v=e.vehicle,p=v.position;return {id:v.vehicle?.id||e.id,line:v.trip?.routeId||'?',routeId:v.trip?.routeId||'',tripId:v.trip?.tripId||'',lat:p.latitude,lon:p.longitude,timestamp:v.timestamp?Number(v.timestamp.toString()):null};}).filter(v=>Number.isFinite(v.lat)&&Number.isFinite(v.lon));}
+app.get('/api/vehicles',async(req,res)=>{try{const f=await getFeed('vehicles');res.json({vehicles:vehicleList(f),mode:f.origin,partial:f.partial,warning:f.warning,feedTimestamp:f.feedTimestamp,error:null});}catch(e){res.status(503).json({vehicles:[],error:e.message,mode});}});
+app.get('/api/arrivals/:stopId',async(req,res)=>{try{const f=await getFeed('updates');const arrivals=[];for(const e of f.decoded.entity){const t=e.tripUpdate;if(!t)continue;for(const u of t.stopTimeUpdate||[]){if(u.stopId!==req.params.stopId)continue;const time=u.arrival?.time||u.departure?.time;if(time)arrivals.push({line:t.trip?.routeId||'?',when:Number(time.toString())});}}arrivals.sort((a,b)=>a.when-b.when);res.json({arrivals:arrivals.slice(0,30),mode:f.origin,feedTimestamp:f.feedTimestamp,error:null});}catch(e){res.status(503).json({arrivals:[],error:e.message});}});
+app.get('/api/updates/status',async(req,res)=>{try{const f=await getFeed('updates');res.json({mode:f.origin,entities:f.decoded.entity.length,feedTimestamp:f.feedTimestamp,partial:f.partial,warning:f.warning,error:null});}catch(e){res.status(503).json({error:e.message});}});
+app.get('/api/stops',(req,res)=>res.json({stops:[],error:'GTFS statico non ancora disponibile: fermate non caricate'}));
+app.get('/api/status',async(req,res)=>{try{const v=await getFeed('vehicles'),u=await getFeed('updates');res.json({configuredMode:mode,vehicles:{mode:v.origin,entities:v.decoded.entity.length,partial:v.partial,feedTimestamp:v.feedTimestamp,warning:v.warning},updates:{mode:u.origin,entities:u.decoded.entity.length,partial:u.partial,feedTimestamp:u.feedTimestamp,warning:u.warning},stops:'non disponibili'});}catch(e){res.status(503).json({error:e.message});}});
+app.use(express.static(path.join(root,'public')));
+app.listen(process.env.PORT||3000,()=>console.log('Roma Bus Radar running on '+(process.env.PORT||3000)+' mode='+mode));
