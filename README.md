@@ -1,20 +1,12 @@
-# Roma Bus Radar v2 - Modalita TEST
+# Roma Bus Radar v3 | TEST
 
-Questa versione integra i due file GTFS-Realtime allegati (posizioni e aggiornamenti delle corse). I dati sono registrati, non in tempo reale.
+Aggiornamento per il repository Romatrasporto e il Web Service Render esistente. Include JSON compatti ricavati dagli allegati GTFS statici e GTFS Realtime: non occorre caricare gli originali.
 
-## Installazione su GitHub + Render
-1. Caricare TUTTO il contenuto di questo ZIP nella radice del repository Romatrasporto, mantenendo le cartelle `public/` e `data/` minuscole. Sostituire `server.js`, `package.json`, `README.md`.
-2. Su Render usare Web Service Node, Root Directory vuota, Build Command `npm install`, Start Command `npm start`.
-3. Se l'autodeploy non parte, usare Manual Deploy > Deploy latest commit.
-4. Aprire il sito Render (non GitHub Pages). Controllare `/api/status`, `/api/vehicles`, `/api/updates/status`.
+1. Estrai lo ZIP. Carica il contenuto nella radice del repository, sostituendo `server.js` e `package.json` e mantenendo `public/` e `data/` in minuscolo. Non caricare lo ZIP come file singolo. L'eventuale vecchio `index.html` alla radice non e' usato da Render.
+2. Mantieni Node, directory principale vuota, build `npm install` e avvio `npm start`. Se il deploy automatico non parte, usa Manual Deploy > Deploy latest commit.
+3. Apri l'indirizzo Render. Digita `64` per filtrare veicoli e fermate. Senza filtro, le fermate appaiono dallo zoom 15. Tocca un punto arancione per nome, codice, linee e arrivi TEST.
+4. `/api/status` deve indicare 8292 fermate, 590 entita' per le posizioni (partial:true) e 591 per le corse.
 
-## Modalita
-- Predefinita `DATA_MODE=test`: legge i due file locali inclusi nello ZIP, senza scaricarli da Roma Mobilita.
-- Opzionale `DATA_MODE=live`: tenta i due URL ufficiali; se falliscono, usa i file TEST e lo segnala. Non impostare LIVE finche' non e' verificato l'accesso ai feed da Render.
+Modalita' TEST soltanto. Le posizioni e le previsioni di arrivo sono registrate, non attuali. Le linee per fermata sono le associazioni dell'intero GTFS statico, non un'indicazione di servizio attivo oggi. Le previsioni sono mostrate solo per stop_id coincidenti con il GTFS statico e orari assoluti presenti nel feed; non sono stimati arrivi mancanti. Non sono inclusi tracciati o orari programmati completi. Leaflet e lo sfondo OpenStreetMap richiedono Internet.
 
-## Limiti verificati
-- Il file delle posizioni e' troncato nell'ultima entita': il server usa solo il prefisso protobuf completo e segnala `partial: true`.
-- Il file Trip Updates e' completo a livello protobuf.
-- Non sono inclusi i dati GTFS statici: le fermate non vengono mostrate; `/api/stops` restituisce un avviso esplicito.
-- I dati test risalgono al 1 gennaio 2027, ore 21:04 italiane.
-- Il server non pubblica il contenuto delle cartelle `data` o il proprio codice.
+Fonte GTFS statico: Roma Servizi per la Mobilita, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Dati convertiti in JSON e associati alle linee. Fonte: https://romamobilita.it/sistemi-e-tecnologie/open-data/
